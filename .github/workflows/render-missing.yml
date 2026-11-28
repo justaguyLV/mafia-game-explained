@@ -1,0 +1,100 @@
+name: Render missing frames and publish video
+
+on:
+  push:
+    paths:
+      - '.github/workflows/render-missing.yml'
+  workflow_dispatch:
+
+permissions:
+  contents: write
+  actions: read
+
+env:
+  OLD_RUN: 46085997505
+
+jobs:
+  render:
+    name: Render frames ${{ matrix.start }}+
+    runs-on: ubuntu-latest
+    timeout-minutes: 300
+    strategy:
+      fail-fast: false
+      matrix:
+        start: [21, 25, 29, 33, 37, 101, 105, 109, 113, 117, 241, 245, 249, 253, 257]
+    steps:
+      - uses: actions/checkout@v4
+      - name: Reuse the exact assets from the first run
+        uses: actions/download-artifact@v4
+        with:
+          name: assets
+          path: assets
+          run-id: ${{ env.OLD_RUN }}
+          github-token: ${{ secrets.GITHUB_TOKEN }}
+      - name: Install Blender 4.2 LTS
+        run: |
+          mkdir -p ~/blender
+          ok=0
+          for base in "https://download.blender.org/release/Blender4.2" "https://mirror.clarkson.edu/blender/release/Blender4.2" "https://ftp.nluug.nl/pub/graphics/blender/release/Blender4.2"; do
+            for v in 4.2.3 4.2.4 4.2.2; do
+              if curl -fL --retry 5 --retry-all-errors -o /tmp/b.tar.xz "$base/blender-$v-linux-x64.tar.xz" && [ "$(stat -c%s /tmp/b.tar.xz)" -gt 100000000 ]; then ok=1; break 2; fi
+            done
+          done
+          [ $ok -eq 1 ]
+          tar -xf /tmp/b.tar.xz -C ~/blender --strip-components=1
+          ~/blender/blender --version | head -1
+      - name: System libraries
+        run: sudo apt-get update -qq && sudo apt-get install -y -qq libxi6 libxxf86vm1 libxfixes3 libxrender1 libgl1 libegl1 libsm6 libxkbcommon0 libxkbcommon-x11-0
+      - name: Render
+        run: |
+          START=${{ matrix.start }}
+          END=$((START + 3))
+          export ASSETS="$GITHUB_WORKSPACE/assets" OUT="$GITHUB_WORKSPACE"
+          ~/blender/blender -b -noaudio -P render/mafia_cycles.py -- range $START $END
+          ls frames | wc -l
+      - uses: actions/upload-artifact@v4
+        with:
+          name: missing-${{ matrix.start }}
+          path: frames
+          compression-level: 0
+
+  video:
+    name: Encode video and publish release
+    needs: render
+    runs-on: ubuntu-latest
+    steps:
+      - name: Frames from the first run (15 finished chunks)
+        uses: actions/download-artifact@v4
+        with:
+          pattern: frames-*
+          merge-multiple: true
+          path: frames
+          run-id: ${{ env.OLD_RUN }}
+          github-token: ${{ secrets.GITHUB_TOKEN }}
+      - name: Frames from this run (the missing 60)
+        uses: actions/download-artifact@v4
+        with:
+          pattern: missing-*
+          merge-multiple: true
+          path: frames
+      - name: Check frame count
+        run: test "$(ls frames/f_*.png | wc -l)" -eq 360
+      - name: Encode
+        run: |
+          sudo apt-get install -y -qq ffmpeg
+          mkdir out
+          ffmpeg -y -loglevel error -framerate 24 -i frames/f_%04d.png -c:v libx264 -preset slow -crf 16 -pix_fmt yuv420p -movflags +faststart out/mafia_game_pro.mp4
+          ffmpeg -y -loglevel error -i frames/f_0200.png -q:v 3 out/preview.jpg
+          ls -la out
+      - uses: actions/upload-artifact@v4
+        with:
+          name: video
+          path: out
+      - name: Publish release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          gh release delete video-v2 --cleanup-tag -y --repo "$GITHUB_REPOSITORY" || true
+          gh release create video-v2 out/mafia_game_pro.mp4 out/preview.jpg --repo "$GITHUB_REPOSITORY" \
+            --title "Mafia Game 3D - Cinematic (Cycles 1080p)" \
+            --notes "Rendered on GitHub Actions with Blender 4.2 Cycles. CC0 textures/HDRIs from Poly Haven."
