@@ -1,0 +1,99 @@
+name: Render Mafia video (Cycles, 1080p)
+
+on:
+  push:
+    paths:
+      - 'render/**'
+      - '.github/workflows/render.yml'
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  assets:
+    name: Fetch Poly Haven assets (CC0)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - run: python3 render/fetch_assets.py assets
+      - uses: actions/upload-artifact@v4
+        with:
+          name: assets
+          path: assets
+
+  render:
+    name: Render frames ${{ matrix.start }}+
+    needs: assets
+    runs-on: ubuntu-latest
+    timeout-minutes: 300
+    strategy:
+      fail-fast: false
+      matrix:
+        start: [1, 21, 41, 61, 81, 101, 121, 141, 161, 181, 201, 221, 241, 261, 281, 301, 321, 341]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          name: assets
+          path: assets
+      - name: Cache Blender
+        id: cache
+        uses: actions/cache@v4
+        with:
+          path: ~/blender
+          key: blender-linux-4.2
+      - name: Install Blender 4.2 LTS
+        if: steps.cache.outputs.cache-hit != 'true'
+        run: |
+          mkdir -p ~/blender
+          for v in 4.2.3 4.2.4 4.2.2 4.2.5; do
+            if curl -fL --retry 3 -o /tmp/b.tar.xz "https://download.blender.org/release/Blender4.2/blender-$v-linux-x64.tar.xz"; then break; fi
+          done
+          tar -xf /tmp/b.tar.xz -C ~/blender --strip-components=1
+      - name: System libraries
+        run: sudo apt-get update -qq && sudo apt-get install -y -qq libxi6 libxxf86vm1 libxfixes3 libxrender1 libgl1 libegl1 libsm6 libxkbcommon0 libxkbcommon-x11-0
+      - name: Render
+        run: |
+          START=${{ matrix.start }}
+          END=$((START + 19)); [ $END -gt 360 ] && END=360
+          export ASSETS="$GITHUB_WORKSPACE/assets" OUT="$GITHUB_WORKSPACE"
+          ~/blender/blender -b -noaudio -P render/mafia_cycles.py -- range $START $END
+          ls frames | wc -l
+      - uses: actions/upload-artifact@v4
+        with:
+          name: frames-${{ matrix.start }}
+          path: frames
+          compression-level: 0
+
+  video:
+    name: Encode video and publish release
+    needs: render
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: frames-*
+          merge-multiple: true
+          path: frames
+      - name: Check frame count
+        run: test "$(ls frames/*.png | wc -l)" -eq 360
+      - name: Encode
+        run: |
+          sudo apt-get install -y -qq ffmpeg
+          mkdir out
+          ffmpeg -y -loglevel error -framerate 24 -i frames/f_%04d.png -c:v libx264 -preset slow -crf 16 -pix_fmt yuv420p -movflags +faststart out/mafia_game_pro.mp4
+          ffmpeg -y -loglevel error -i frames/f_0200.png -q:v 3 out/preview.jpg
+          ls -la out
+      - uses: actions/upload-artifact@v4
+        with:
+          name: video
+          path: out
+      - name: Publish release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          gh release delete video-v2 --cleanup-tag -y --repo "$GITHUB_REPOSITORY" || true
+          gh release create video-v2 out/mafia_game_pro.mp4 out/preview.jpg --repo "$GITHUB_REPOSITORY" \
+            --title "Mafia Game 3D - Cinematic (Cycles 1080p)" \
+            --notes "Rendered on GitHub Actions with Blender 4.2 Cycles. CC0 textures/HDRIs from Poly Haven."
