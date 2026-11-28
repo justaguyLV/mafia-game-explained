@@ -1,0 +1,104 @@
+name: Assemble partial v3 (fixed frames where finished, old frames elsewhere)
+
+on:
+  push:
+    paths:
+      - '.github/workflows/partial-video.yml'
+  workflow_dispatch:
+
+permissions:
+  contents: write
+  actions: read
+
+env:
+  RUN1: 46085997505
+  RUN2: 46123191610
+  RUN3: 46130553362
+  RUN4: 46148549179
+
+jobs:
+  video:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Old frames, run 1
+        uses: actions/download-artifact@v4
+        with:
+          pattern: frames-*
+          merge-multiple: true
+          path: frames
+          run-id: ${{ env.RUN1 }}
+          github-token: ${{ secrets.GITHUB_TOKEN }}
+      - name: Old frames, run 2
+        uses: actions/download-artifact@v4
+        with:
+          pattern: missing-*
+          merge-multiple: true
+          path: frames
+          run-id: ${{ env.RUN2 }}
+          github-token: ${{ secrets.GITHUB_TOKEN }}
+      - name: Remember which frames are old, then clear 49-360
+        run: |
+          for i in $(seq 49 360); do rm -f "$(printf 'frames/f_%04d.png' $i)"; done
+          echo "kept: $(ls frames/f_*.png | wc -l)"
+      - name: Fixed frames, run 3 (96 samples)
+        uses: actions/download-artifact@v4
+        with:
+          pattern: fix-*
+          merge-multiple: true
+          path: frames
+          run-id: ${{ env.RUN3 }}
+          github-token: ${{ secrets.GITHUB_TOKEN }}
+      - name: Fixed frames, run 4 (64 samples)
+        uses: actions/download-artifact@v4
+        with:
+          pattern: fast-*
+          merge-multiple: true
+          path: frames
+          run-id: ${{ env.RUN4 }}
+          github-token: ${{ secrets.GITHUB_TOKEN }}
+      - name: Fill the rest with old frames
+        run: |
+          echo "fixed frames present: $(ls frames/f_*.png | wc -l)"
+      - name: Old frames again (only for gaps)
+        uses: actions/download-artifact@v4
+        with:
+          pattern: frames-*
+          merge-multiple: true
+          path: oldframes
+          run-id: ${{ env.RUN1 }}
+          github-token: ${{ secrets.GITHUB_TOKEN }}
+      - name: Old frames 2 (only for gaps)
+        uses: actions/download-artifact@v4
+        with:
+          pattern: missing-*
+          merge-multiple: true
+          path: oldframes
+          run-id: ${{ env.RUN2 }}
+          github-token: ${{ secrets.GITHUB_TOKEN }}
+      - name: Merge and check
+        run: |
+          for i in $(seq 1 360); do
+            f=$(printf 'f_%04d.png' $i)
+            [ -f "frames/$f" ] || cp "oldframes/$f" "frames/$f"
+          done
+          echo "total: $(ls frames/f_*.png | wc -l)"
+          test "$(ls frames/f_*.png | wc -l)" -eq 360
+      - name: Encode
+        run: |
+          set -x
+          command -v ffmpeg || { sudo apt-get update -qq && sudo apt-get install -y -qq ffmpeg; }
+          mkdir out
+          ffmpeg -y -loglevel warning -framerate 24 -i frames/f_%04d.png -c:v libx264 -preset slow -crf 16 -pix_fmt yuv420p -movflags +faststart out/mafia_game_partial_v3.mp4
+          ls -la out
+      - uses: actions/upload-artifact@v4
+        with:
+          name: video-partial
+          path: out
+      - name: Publish release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          gh release delete video-v3-partial --cleanup-tag -y --repo "$GITHUB_REPOSITORY" || true
+          gh release create video-v3-partial out/mafia_game_partial_v3.mp4 --repo "$GITHUB_REPOSITORY" \
+            --title "Mafia Game 3D - v3 partial (164 of 312 frames fixed)" \
+            --notes "Frames 1-48 and the unfinished frames come from the first render (Mafia/Citizen cards blank there). 164 frames come from the fixed render."
