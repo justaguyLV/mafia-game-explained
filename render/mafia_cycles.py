@@ -108,7 +108,7 @@ roles = [(-5.4, "MAFIA", "Secretly kills\none player\nevery night", red),
 card_roots = {}
 for x, name, desc, m in roles:
     before = set(bpy.data.objects)
-    rz = (0, 0, math.radians(-x * 1.2))
+    rz = (0, 0, 0)   # tilt is applied to the whole card root (below) so the content tilts with it
     box((x, 0, 1.95), (3.0, 0.2, 3.8), cardbody, 0.09, rz)
     box((x, 0.16, 1.95), (3.2, 0.1, 4.0), m, 0.1, rz)        # neon edge glow
     iy, iz = -0.28, 3.05
@@ -218,7 +218,7 @@ for i, (name, (root, x)) in enumerate(card_roots.items()):
     f0 = 52 + i * 18
     root.location = (x, 0, -6); root.rotation_euler = (0, 0, math.radians(540))
     root.keyframe_insert('location', frame=f0 - 1); root.keyframe_insert('rotation_euler', frame=f0 - 1)
-    root.location = (x, 0, 0); root.rotation_euler = (0, 0, 0)
+    root.location = (x, 0, 0); root.rotation_euler = (0, 0, math.radians(-x * 1.2))
     root.keyframe_insert('location', frame=f0 + 26); root.keyframe_insert('rotation_euler', frame=f0 + 26)
     ease_back(root)
     f, k = f0 + 26, 0

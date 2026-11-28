@@ -1,0 +1,120 @@
+name: Re-render frames 49-360 (card tilt fix) and publish v3
+
+on:
+  push:
+    paths:
+      - '.github/workflows/fix-render.yml'
+  workflow_dispatch:
+
+permissions:
+  contents: write
+  actions: read
+
+env:
+  RUN1: 46085997505
+  RUN2: 46123191610
+
+jobs:
+  render:
+    name: Render frames ${{ matrix.start }}+
+    runs-on: ubuntu-latest
+    timeout-minutes: 300
+    strategy:
+      fail-fast: false
+      matrix:
+        start: [49, 53, 57, 61, 65, 69, 73, 77, 81, 85, 89, 93, 97, 101, 105, 109, 113, 117, 121, 125, 129, 133, 137, 141, 145, 149, 153, 157, 161, 165, 169, 173, 177, 181, 185, 189, 193, 197, 201, 205, 209, 213, 217, 221, 225, 229, 233, 237, 241, 245, 249, 253, 257, 261, 265, 269, 273, 277, 281, 285, 289, 293, 297, 301, 305, 309, 313, 317, 321, 325, 329, 333, 337, 341, 345, 349, 353, 357]
+    steps:
+      - uses: actions/checkout@v4
+      - name: Reuse the exact assets from the first run
+        uses: actions/download-artifact@v4
+        with:
+          name: assets
+          path: assets
+          run-id: ${{ env.RUN1 }}
+          github-token: ${{ secrets.GITHUB_TOKEN }}
+      - name: Install Blender 4.2 LTS
+        run: |
+          mkdir -p ~/blender
+          ok=0
+          for attempt in 1 2 3; do
+            for base in "https://download.blender.org/release/Blender4.2" "https://mirror.clarkson.edu/blender/release/Blender4.2" "https://ftp.nluug.nl/pub/graphics/blender/release/Blender4.2"; do
+              for v in 4.2.3 4.2.4 4.2.2; do
+                if curl -fL --retry 5 --retry-all-errors -o /tmp/b.tar.xz "$base/blender-$v-linux-x64.tar.xz" && [ "$(stat -c%s /tmp/b.tar.xz)" -gt 100000000 ]; then ok=1; break 3; fi
+              done
+            done
+            sleep 20
+          done
+          [ $ok -eq 1 ]
+          tar -xf /tmp/b.tar.xz -C ~/blender --strip-components=1
+          ~/blender/blender --version | head -1
+      - name: System libraries
+        run: sudo apt-get update -qq && sudo apt-get install -y -qq libxi6 libxxf86vm1 libxfixes3 libxrender1 libgl1 libegl1 libsm6 libxkbcommon0 libxkbcommon-x11-0
+      - name: Render
+        run: |
+          START=${{ matrix.start }}
+          END=$((START + 3))
+          export ASSETS="$GITHUB_WORKSPACE/assets" OUT="$GITHUB_WORKSPACE"
+          ~/blender/blender -b -noaudio -P render/mafia_cycles.py -- range $START $END
+          ls frames | wc -l
+      - uses: actions/upload-artifact@v4
+        with:
+          name: fix-${{ matrix.start }}
+          path: frames
+          compression-level: 0
+
+  video:
+    name: Encode video and publish release v3
+    needs: render
+    runs-on: ubuntu-latest
+    steps:
+      - name: Old frames, run 1
+        uses: actions/download-artifact@v4
+        with:
+          pattern: frames-*
+          merge-multiple: true
+          path: frames
+          run-id: ${{ env.RUN1 }}
+          github-token: ${{ secrets.GITHUB_TOKEN }}
+      - name: Old frames, run 2
+        uses: actions/download-artifact@v4
+        with:
+          pattern: missing-*
+          merge-multiple: true
+          path: frames
+          run-id: ${{ env.RUN2 }}
+          github-token: ${{ secrets.GITHUB_TOKEN }}
+      - name: Keep only frames 1-48 from the old renders
+        run: |
+          for i in $(seq 49 360); do rm -f "$(printf 'frames/f_%04d.png' $i)"; done
+          echo "kept: $(ls frames/f_*.png | wc -l)"
+      - name: Fixed frames 49-360
+        uses: actions/download-artifact@v4
+        with:
+          pattern: fix-*
+          merge-multiple: true
+          path: frames
+      - name: Check frames
+        run: |
+          echo "count: $(ls frames/f_*.png | wc -l)"
+          test "$(ls frames/f_*.png | wc -l)" -eq 360
+          for i in $(seq 1 360); do [ -f "$(printf 'frames/f_%04d.png' $i)" ] || { echo "MISSING frame $i"; exit 1; }; done
+      - name: Encode
+        run: |
+          set -x
+          command -v ffmpeg || { sudo apt-get update -qq && sudo apt-get install -y -qq ffmpeg; }
+          mkdir out
+          ffmpeg -y -loglevel warning -framerate 24 -i frames/f_%04d.png -c:v libx264 -preset slow -crf 16 -pix_fmt yuv420p -movflags +faststart out/mafia_game_pro_v3.mp4
+          ffmpeg -y -loglevel warning -i frames/f_0200.png -q:v 3 out/preview_v3.jpg
+          ls -la out
+      - uses: actions/upload-artifact@v4
+        with:
+          name: video-v3
+          path: out
+      - name: Publish release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          gh release delete video-v3 --cleanup-tag -y --repo "$GITHUB_REPOSITORY" || true
+          gh release create video-v3 out/mafia_game_pro_v3.mp4 out/preview_v3.jpg --repo "$GITHUB_REPOSITORY" \
+            --title "Mafia Game 3D - Cinematic v3 (card fix)" \
+            --notes "Fix: Mafia and Citizen cards were hidden by the card tilt. Cycles 1080p, Blender 4.2, CC0 Poly Haven assets."
