@@ -1,0 +1,58 @@
+name: Encode video from finished frames
+
+on:
+  push:
+    paths:
+      - '.github/workflows/encode-video.yml'
+  workflow_dispatch:
+
+permissions:
+  contents: write
+  actions: read
+
+jobs:
+  video:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Frames from the first run (300 frames)
+        uses: actions/download-artifact@v4
+        with:
+          pattern: frames-*
+          merge-multiple: true
+          path: frames
+          run-id: 46085997505
+          github-token: ${{ secrets.GITHUB_TOKEN }}
+      - name: Frames from the second run (60 frames)
+        uses: actions/download-artifact@v4
+        with:
+          pattern: missing-*
+          merge-multiple: true
+          path: frames
+          run-id: 46123191610
+          github-token: ${{ secrets.GITHUB_TOKEN }}
+      - name: Check frames
+        run: |
+          ls frames | head -3; ls frames | tail -3
+          echo "count: $(ls frames/f_*.png | wc -l)"
+          test "$(ls frames/f_*.png | wc -l)" -eq 360
+          for i in $(seq 1 360); do [ -f "$(printf 'frames/f_%04d.png' $i)" ] || { echo "MISSING frame $i"; exit 1; }; done
+      - name: Encode
+        run: |
+          set -x
+          command -v ffmpeg || { sudo apt-get update -qq && sudo apt-get install -y -qq ffmpeg; }
+          mkdir out
+          ffmpeg -y -loglevel warning -framerate 24 -i frames/f_%04d.png -c:v libx264 -preset slow -crf 16 -pix_fmt yuv420p -movflags +faststart out/mafia_game_pro.mp4
+          ffmpeg -y -loglevel warning -i frames/f_0200.png -q:v 3 out/preview.jpg
+          ls -la out
+      - uses: actions/upload-artifact@v4
+        with:
+          name: video
+          path: out
+      - name: Publish release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          gh release delete video-v2 --cleanup-tag -y --repo "$GITHUB_REPOSITORY" || true
+          gh release create video-v2 out/mafia_game_pro.mp4 out/preview.jpg --repo "$GITHUB_REPOSITORY" \
+            --title "Mafia Game 3D - Cinematic (Cycles 1080p)" \
+            --notes "Rendered on GitHub Actions with Blender 4.2 Cycles. CC0 textures/HDRIs from Poly Haven."
